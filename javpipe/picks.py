@@ -175,7 +175,7 @@ def prepare_shots(cfg: dict, scraper, snapshot: dict, shots_dir: str | Path, *,
                 info = {}
             if info.get("url"):
                 streams_map[x["key"]] = (info["url"], info.get("referer") or x.get("url", ""))
-            cov = info.get("poster") or x.get("cover") or ""
+            cov = streams.abs_url(info.get("poster") or x.get("cover") or "")
             if cov:
                 try:
                     r = scraper.get(cov, retries=2, headers={"Referer": x.get("url", "")})

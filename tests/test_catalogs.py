@@ -110,3 +110,18 @@ def test_parse_drama_json():
     rows = catalogs.parse_drama_json('{"items":[{"id":"abc","title":"某短剧","cover":"c.jpg"},{"noid":1}]}')
     assert len(rows) == 1
     assert rows[0]["key"] == "drama#abc" and rows[0]["cat"] == "短剧"
+
+
+def test_hi_cover():
+    assert catalogs.hi_cover("https://a/videos_screenshots/1/2/320x180/1.jpg").endswith("/1280x720/1.jpg")
+    assert catalogs.hi_cover("https://a/300x168/1.jpg").endswith("/1280x720/1.jpg")
+    assert catalogs.hi_cover("https://a/1080p.jpg") == "https://a/1080p.jpg"
+
+
+def test_jable_list_skips_placeholder():
+    html = ('<div class="video-img-box"><a href="https://jable.tv/videos/x-1/" title="t">'
+            '<img src="https://assets-cdn.jable.tv/assets/images/placeholder-md.jpg" '
+            'data-src="https://assets-cdn.jable.tv/contents/videos_screenshots/1/2/320x180/1.jpg" alt="t">'
+            '</a></div>')
+    rows = catalogs.parse_jable_list(html)
+    assert rows[0]["cover"].endswith("/1280x720/1.jpg")

@@ -35,6 +35,19 @@ TANGXIN = "https://tangxinvlog.app"     # 官方域名全挂，只能用镜像
 TANGXIN_LISTS = (f"{TANGXIN}/", f"{TANGXIN}/zh-tw/")
 
 
+def hi_cover(url: str) -> str:
+    """把列表页的缩略封面换成同站的 1280×720 版本（路径只差一个目录名）。
+
+    Jable / PornTrex 的列表封面都是 320x180 / 300x168，详情页同目录下有 1280x720；
+    换掉就不必为了「封面清楚」去抽帧，抽帧只补剧照。
+    """
+    u = url or ""
+    for small in ("/320x180/", "/300x168/", "/320x169/", "/160x120/"):
+        if small in u:
+            return u.replace(small, "/1280x720/")
+    return u
+
+
 def _txt(s: str) -> str:
     return re.sub(r"\s+", " ", _html.unescape(s or "")).strip()
 
@@ -58,11 +71,15 @@ def parse_jable_list(html: str) -> list[dict]:
         if not vid:
             continue
         title = re.search(r'alt="([^"]{3,200})"', box) or re.search(r"title=\"([^\"]{3,200})\"", box)
-        img = re.search(r'(?:data-src|data-original|src)="(https?://[^"]+\.(?:jpg|webp))"', box)
+        # 列表图是懒加载：真实地址在 data-src，src 先放占位图 —— 只取第一个匹配会拿到 placeholder
+        imgs = [u for u in re.findall(
+            r'(?:data-src|data-original|src)="(https?://[^"]+\.(?:jpg|jpeg|webp))"', box)
+            if "placeholder" not in u]
+        img = imgs[0] if imgs else None
         dur = re.search(r">\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*<", box)
         out.append({"cat": "日本", "src": "jable", "key": vid.upper(),
                     "code": vid.upper(), "title": _txt(title.group(1)) if title else vid,
-                    "url": url, "cover": img.group(1) if img else "",
+                    "url": url, "cover": hi_cover(img) if img else "",
                     "dur": dur.group(1) if dur else "", "size": ""})
     return out
 
@@ -106,7 +123,8 @@ def parse_porntrex_list(html: str) -> list[dict]:
         dur = re.search(r'class="duration"[^>]*>\s*([\d:]{3,8})', b)
         out.append({"cat": "欧美", "src": "porntrex", "key": "ptx#" + m.group(2),
                     "title": _txt(t.group(1)) if t else m.group(2),
-                    "url": m.group(1), "cover": ("https:" + c.group(1)) if c else "",
+                    "url": m.group(1),
+                    "cover": hi_cover(("https:" + c.group(1)) if c else ""),
                     "dur": dur.group(1) if dur else "", "size": ""})
     return out
 

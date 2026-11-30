@@ -14,6 +14,14 @@ from urllib.parse import urljoin
 from . import catalogs
 
 
+def abs_url(u: str) -> str:
+    """补协议：PornTrex / Hentaicity 的 poster 常写成 `//host/x.jpg`，直接丢给请求会失败。"""
+    u = (u or "").strip()
+    if u.startswith("//"):
+        return "https:" + u
+    return u
+
+
 def _page(scraper, url: str, referer: str = "", lang: str = "en-US,en;q=0.9") -> str:
     r = scraper.get(url, retries=2, headers={"Referer": referer or url, "Accept-Language": lang})
     if getattr(r, "status_code", 0) != 200:
@@ -44,10 +52,10 @@ def plan(scraper, item: dict) -> dict:
                 cand = st["mp4_base"] + q + ".mp4"
                 if _probe_mp4(scraper, cand, url):
                     return {"kind": "mp4", "url": cand, "referer": url,
-                            "title": title, "poster": st.get("poster", "")}
+                            "title": title, "poster": abs_url(st.get("poster", ""))}
         if st.get("m3u8"):
             return {"kind": "hls", "url": st["m3u8"], "referer": url,
-                    "title": title, "poster": st.get("poster", "")}
+                    "title": title, "poster": abs_url(st.get("poster", ""))}
         raise RuntimeError("hentaicity 没找到可用流：%s" % url)
 
     if src == "porntrex":
@@ -55,7 +63,7 @@ def plan(scraper, item: dict) -> dict:
         st = catalogs.porntrex_own_streams(h, url)
         if st.get("mp4") and _probe_mp4(scraper, st["mp4"], url):
             return {"kind": "mp4", "url": st["mp4"], "referer": url,
-                    "title": title, "poster": st.get("poster", "")}
+                    "title": title, "poster": abs_url(st.get("poster", ""))}
         raise RuntimeError("porntrex 没找到本片直链：%s" % url)
 
     if src == "jable":
@@ -77,7 +85,7 @@ def plan(scraper, item: dict) -> dict:
         if not stream:
             raise RuntimeError("糖心没找到 m3u8：%s" % url)
         return {"kind": "hls", "url": stream, "referer": url,
-                "title": title, "poster": st.get("poster", "")}
+                "title": title, "poster": abs_url(st.get("poster", ""))}
 
     raise RuntimeError("这类来源还不支持下载：%s" % (src or "?"))
 
