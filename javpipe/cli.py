@@ -119,6 +119,45 @@ def cmd_worker(args, cfg, scraper):
     return 0
 
 
+def cmd_picks(args, cfg, scraper):
+    from . import picks, site
+    snap = picks.build(cfg, scraper, per_cat=args.per_cat, force=args.force,
+                       dry_run=args.dry_run)
+    if args.dry_run:
+        for cat, rows in snap["groups"].items():
+            print(f"  {cat:<3} {len(rows)}")
+        return 0
+    out = Path(args.site or cfg.get("site_dir") or "site")
+    if args.shots:
+        picks.prepare_shots(cfg, scraper, snap, out / "shots",
+                            cats=tuple(args.cats) if args.cats else None,
+                            n=args.frames, workers=args.workers, force=args.force_shots)
+    p = site.render(out, picks.load_snapshot(cfg, picks.snapshot_path(cfg, snap["week"])),
+                    title=args.title or "片库榜单", subtitle=snap["week"])
+    print(f"页面 {p}")
+    return 0
+
+
+def cmd_shots(args, cfg, scraper):
+    from . import picks
+    snap = picks.load_snapshot(cfg, args.snapshot or None)
+    out = Path(args.site or cfg.get("site_dir") or "site") / "shots"
+    picks.prepare_shots(cfg, scraper, snap, out,
+                        cats=tuple(args.cats) if args.cats else None,
+                        n=args.frames, workers=args.workers, force=args.force)
+    return 0
+
+
+def cmd_page(args, cfg, scraper):
+    from . import picks, site
+    snap = picks.load_snapshot(cfg, args.snapshot or None)
+    out = Path(args.site or cfg.get("site_dir") or "site")
+    p = site.render(out, snap, title=args.title or "片库榜单",
+                    subtitle=snap.get("week", ""), copy_images=args.copy_images or None)
+    print(f"页面 {p}")
+    return 0
+
+
 def cmd_rank(args, cfg, scraper):
     from .rank import build
     build(cfg, urls=args.from_urls or (), from_file=args.from_file or "",
@@ -190,6 +229,36 @@ def main(argv=None) -> int:
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_rank)
+
+    # ── 周更榜单（五类一页）─────────────────────────────────────────
+    p = sub.add_parser("picks", help="抓五类榜单 → 每类选 N 部 → 出单页")
+    p.add_argument("--per-cat", type=int, default=30, help="每类选多少部")
+    p.add_argument("--site", default="", help="页面产物目录")
+    p.add_argument("--shots", action="store_true", help="顺手抽原图剧照（慢）")
+    p.add_argument("--cats", action="append", help="只处理某几类（可重复）")
+    p.add_argument("--frames", type=int, default=6, help="每部抽几帧")
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--force", action="store_true", help="忽略历史并重选本周")
+    p.add_argument("--force-shots", action="store_true", help="重抽已有剧照")
+    p.add_argument("--title", default="", help="页面标题")
+    p.add_argument("--dry-run", action="store_true", help="只出选题，不写快照/页面")
+    p.set_defaults(func=cmd_picks)
+
+    p = sub.add_parser("shots", help="给已有快照抽原图剧照")
+    p.add_argument("--snapshot", default="", help="快照路径（默认本周）")
+    p.add_argument("--site", default="", help="页面产物目录（剧照落在 <site>/shots）")
+    p.add_argument("--cats", action="append")
+    p.add_argument("--frames", type=int, default=6)
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_shots)
+
+    p = sub.add_parser("page", help="把快照渲染成单页（不重新抓取）")
+    p.add_argument("--snapshot", default="")
+    p.add_argument("--site", default="")
+    p.add_argument("--title", default="")
+    p.add_argument("--copy-images", default="", help="从别的图目录复制进来")
+    p.set_defaults(func=cmd_page)
 
     args = ap.parse_args(argv)
     cfg = load_config(args.config)

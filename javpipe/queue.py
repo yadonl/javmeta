@@ -63,10 +63,17 @@ def latest(cfg: dict) -> dict[str, dict]:
 
 
 def enqueue(cfg: dict, codes, *, kind: str = "av", note: str = "") -> list[str]:
-    """收单。已在队列里/已下过的直接跳过，不重复收。"""
+    """收单。`codes` 可以是番号字符串，也可以是带 url/title 的 dict（榜单勾选用）。
+
+    已在队列里/已下过的直接跳过，不重复收。
+    """
     cur = latest(cfg)
     added = []
     for c in codes:
+        extra = {}
+        if isinstance(c, dict):
+            extra = {k: c.get(k) for k in ("url", "title", "cat", "site") if c.get(k)}
+            c = c.get("code") or c.get("key") or ""
         c = (c or "").strip().upper()
         if not c:
             continue
@@ -75,10 +82,16 @@ def enqueue(cfg: dict, codes, *, kind: str = "av", note: str = "") -> list[str]:
             continue
         row = {"ts": int(time.time()), "type": kind, "code": c,
                "status": "pending", "note": note}
+        row.update(extra)
         _append(cfg, row)
         cur[c] = row                      # 同一批里重复提交的也不重复收
         added.append(c)
     return added
+
+
+def row_of(cfg: dict, code: str) -> dict:
+    """取某一条的当前记录（worker 要拿 url/title 走链接下载）。"""
+    return (latest(cfg).get((code or "").upper()) or {}).copy()
 
 
 def set_status(cfg: dict, code: str, status: str, note: str = "", kind: str = "av") -> None:

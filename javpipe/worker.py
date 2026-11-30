@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 
-from . import queue
+from . import queue, streamjob
 from .pipeline import fetch_one, log, scan_downloads
 
 OK = ("downloaded", "moved", "dup")
@@ -28,7 +28,16 @@ def run_once(cfg: dict, scraper, *, dry_run: bool = False, force: bool = False,
         return None
 
     log(f"=== 队列取到 {code} ===")
+    row = queue.row_of(cfg, code)
     try:
+        if row.get("url"):                       # 榜单勾选：带详情页链接，走流下载
+            r = streamjob.download(cfg, scraper, row, log=log, dry_run=dry_run)
+            if dry_run:
+                queue.set_status(cfg, code, "pending", "dry-run: " + r["status"])
+                return r
+            queue.set_status(cfg, code, "done", r.get("path") or "")
+            log(f"   ✓ {code} 下载完成 {r.get('size', 0)/1024/1024:.0f}MB")
+            return r
         r = fetch_one(cfg, scraper, code, dry_run=dry_run, force=force)
     except Exception as e:                     # 下载器崩了也不能卡死队列
         queue.set_status(cfg, code, "failed", f"异常: {e}")

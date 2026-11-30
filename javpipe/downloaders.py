@@ -226,6 +226,21 @@ def hls_download(scraper, m3u8_url: str, out_path: str, *, referer: str = "",
     media = pick_variant(scraper, m3u8_url, referer)
     playlist = _http_get(scraper, media, referer=referer)
     base = media.rsplit("/", 1)[0] + "/"
+
+    # AES-128 加密的站（如糖心）分片是密文：先取 16 字节 key，逐片 AES-CBC 解
+    aes_key, aes_iv = None, None
+    if "#EXT-X-KEY" in playlist and "METHOD=NONE" not in playlist:
+        km = re.search(r'#EXT-X-KEY:METHOD=AES-128[^\n]*URI="([^"]+)"', playlist)
+        if not km:
+            raise RuntimeError("HLS 用的是非 AES-128 加密，暂不支持")
+        kurl = urljoin(media, km.group(1))
+        key_bytes = _http_get(scraper, kurl, referer=referer, binary=True)
+        if not key_bytes or len(key_bytes) != 16:
+            raise RuntimeError(f"AES key 长度异常：{len(key_bytes or b'')} 字节")
+        aes_key = key_bytes
+        ivm = re.search(r"IV=0x([0-9a-fA-F]{32})", playlist)
+        aes_iv = bytes.fromhex(ivm.group(1)) if ivm else None
+        log("    AES-128 分片，key 已取到")
     segs = [urljoin(base, ln.strip()) for ln in playlist.splitlines()
             if ln.strip() and not ln.startswith("#")]
     if max_segments:
@@ -249,6 +264,10 @@ def hls_download(scraper, m3u8_url: str, out_path: str, *, referer: str = "",
             # 空体/错误页当分片写进去就是静默坏片，宁可重试
             raise RuntimeError(f"分片 {idx} 只有 {len(data or b'')} 字节，当坏响应重下")
         # 先写 .tmp 再原子改名：进程被 kill 只会留下 .tmp，不会留下「截断但看着像完成」的分片
+        if aes_key is not None:
+            data = _aes128_cbc_decrypt(data, aes_key, aes_iv, idx)
+            if data is None:
+                raise RuntimeError("AES 解密不可用：pip install 'javpipe[aes]'")
         tmp.write_bytes(data)
         os.replace(tmp, fp)
         return fp
@@ -280,6 +299,58 @@ def hls_download(scraper, m3u8_url: str, out_path: str, *, referer: str = "",
             raise RuntimeError(f"ffmpeg 合成失败: {r.stderr[:300]}")
     shutil.move(tmp_out, out_path)
     shutil.rmtree(cache, ignore_errors=True)
+    return out_path
+
+
+# ── AES-128 解密（HLS 分片）────────────────────────────────────────────
+def _aes128_cbc_decrypt(data: bytes, key: bytes, iv: bytes | None, seq: int) -> bytes | None:
+    """HLS AES-128-CBC 解密；没装 cryptography 就返回 None（上层报可读错误）。"""
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except ImportError:
+        return None
+    if len(data) % 16:
+        return None
+    real_iv = iv if iv else seq.to_bytes(16, "big")
+    dec = Cipher(algorithms.AES(key), modes.CBC(real_iv)).decryptor()
+    out = dec.update(data) + dec.finalize()
+    pad = out[-1] if out else 0
+    if 0 < pad <= 16 and out.endswith(bytes([pad]) * pad):
+        out = out[:-pad]
+    return out
+
+
+# ── mp4 直链下载（Range 续传）──────────────────────────────────────────
+def mp4_download(scraper, url: str, out_path: str, *, referer: str = "",
+                 chunk: int = 1 << 20, log=print, timeout: int = 3600) -> str:
+    """直链 mp4 断点续传下载：先写 `.part`，完成后原子改名。"""
+    import time as _t
+    out_path = str(out_path)
+    part = out_path + ".part"
+    have = os.path.getsize(part) if os.path.exists(part) else 0
+    headers = {"Referer": referer or url}
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    r = scraper.get(url, retries=2, headers=headers, stream=True)
+    code = getattr(r, "status_code", 0)
+    if code == 416:                      # 已经下完了
+        shutil.move(part, out_path)
+        return out_path
+    if code not in (200, 206):
+        raise RuntimeError(f"直链返回 {code}")
+    if code == 200:
+        have = 0                         # 服务端不支持续传，从头写
+    total = have + int(getattr(r, "headers", {}).get("Content-Length") or 0)
+    t0 = _t.time()
+    with open(part, "ab" if have else "wb") as f:
+        for buf in r.iter_content(chunk):
+            if buf:
+                f.write(buf)
+                have += len(buf)
+                if total and have % (50 << 20) < chunk:
+                    speed = have / max(1, _t.time() - t0) / 1024 / 1024
+                    log(f"    {have/1024/1024:.0f}/{total/1024/1024:.0f} MB  {speed:.1f} MB/s")
+    shutil.move(part, out_path)
     return out_path
 
 

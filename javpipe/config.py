@@ -21,6 +21,12 @@ DEFAULTS: dict[str, Any] = {
     "failed_root": "~/downloads/jav-failed",
     # 成品库根目录（Jellyfin / Emby 直接指向这里）
     "library_root": "~/media/jav",
+    # 周更选题的快照 / 历史（weekly_<周>.json、seen.json）
+    "state_dir": "~/state/javpipe",
+    # 榜单页产物目录（serve --site 指向这里）
+    "site_dir": "~/state/javpipe/site",
+    # 五类榜单源开关（关掉就不抓这一类）
+    "catalogs": {"jable": True, "porntrex": True, "tangxin": True, "hentaicity": True},
     # HTTP 代理，如 http://127.0.0.1:7890；留空=直连
     "proxy": "",
     # 站点界面语言（MissAV 用 zh 繁体）

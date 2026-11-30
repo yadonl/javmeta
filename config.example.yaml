@@ -5,6 +5,10 @@ download_root: ~/downloads/jav        # 磁力/流媒体落盘（qB 的 save_pat
 failed_root: ~/downloads/jav-failed   # 刮削失败的隔离区
 library_root: ~/media/jav             # 成品库，Jellyfin/Emby 指向这里
 
+# 周更榜单（javpipe picks）：快照/历史写这里，页面产物也放这里
+state_dir: ~/state/javpipe
+site_dir: ~/state/javpipe/site
+
 proxy: ""                             # 例: http://127.0.0.1:7890；境外站点基本都需要
 language: zh                          # MissAV 用 zh（繁体）
 
@@ -36,6 +40,15 @@ scraper:
   fallback: [missav, jable]           # JavBus 缺页时用它们补元数据
   cover_timeout: 40
   rescue_max_tries: 3                 # 失败区同一部试 3 次还没元数据就跳过（0=不限）
+
+# 短剧这一类没有公开可抓的列表：自己给一份 JSON 清单（[{"id","title","cover"}]）
+drama_list: ""
+
+catalogs:                             # 五类榜单源开关（关掉就不抓这一类）
+  jable: true                         # 日本
+  porntrex: true                      # 欧美
+  tangxin: true                       # 国产（镜像域名见 javpipe/catalogs.py）
+  hentaicity: true                    # 动漫（纯 2D，按剧集合并）
 
 web:
   host: 127.0.0.1                     # 只给本机用就别改；改 0.0.0.0 必须同时设 token

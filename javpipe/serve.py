@@ -79,9 +79,10 @@ class Handler(SimpleHTTPRequestHandler):
             payload = json.loads(self.rfile.read(n) or b"{}")
         except Exception:
             return self._json({"error": "bad json"}, 400)
-        codes = [it.get("code") for it in (payload.get("items") or []) if isinstance(it, dict)]
+        # 榜单页会带 url/title：原样传下去，worker 走链接下载；只给 code 的走番号流程
+        codes = [it for it in (payload.get("items") or []) if isinstance(it, dict)]
         if not codes and payload.get("code"):
-            codes = [payload["code"]]
+            codes = [{"code": payload["code"]}]
         added = queue.enqueue(self.cfg, codes, note="web")
         return self._json({"accepted": len(added), "skipped": len(codes) - len(added),
                            "queued": added})

@@ -1,0 +1,358 @@
+"""分类榜单源：五类（日本 / 欧美 / 国产 / 动漫 / 短剧）的列表页解析。
+
+为什么单独一层：`rank.py` 是「按番号搜一部」，这里是「按类逛一片」——输入是一个
+列表页 URL，输出是一批可直接勾选的条目（带封面、时长、原始链接）。
+
+三条硬规矩，都是踩过坑写进来的：
+
+1. **页面里混着别人的片子**。Jable / PornTrex 的详情页底部全是推荐位，抓「页面里第一个
+   m3u8 / 第一张截图」会抓到别的片，结果封面是本片、剧照是隔壁的。所以每个详情解析器都
+   先抠出**本片自己的编号**，再按编号挑流和截图（见 `jable_own_streams`）。
+2. **剧集不能一集一张卡**。动漫站点大多是「第 1 集 / 第 2 集」独立页面，直接铺开看起来
+   很碎；`group_series()` 把它们并成一部合集，各集留在 `eps` 里给页面做选集。
+3. **解析都是纯函数**。输入 HTML，输出 dict/list，不联网 —— 这样才测得动；抓网页的
+   `fetch_*` 只负责取 HTML，逻辑全在 `parse_*` 里。
+"""
+from __future__ import annotations
+
+import html as _html
+import re
+from typing import Any
+
+CATS = ("日本", "欧美", "国产", "动漫", "短剧")
+
+# 站点默认地址（都写在这里，方便哪天换镜像只改一处）
+JABLE = "https://jable.tv"
+JABLE_LISTS = (f"{JABLE}/hot/", f"{JABLE}/hot/?t=today",
+               f"{JABLE}/latest-updates/")
+PORNTREX = "https://www.porntrex.com"
+PORNTREX_LISTS = tuple(f"{PORNTREX}/latest-updates/" if p == 1
+                       else f"{PORNTREX}/latest-updates/{p}/" for p in range(1, 5))
+HENTAICITY = "https://hentaicity.com"
+HENTAICITY_LISTS = (f"{HENTAICITY}/videos/straight/all-recent.html",
+                    f"{HENTAICITY}/videos/straight/all-popular.html")
+TANGXIN = "https://tangxinvlog.app"     # 官方域名全挂，只能用镜像
+TANGXIN_LISTS = (f"{TANGXIN}/", f"{TANGXIN}/zh-tw/")
+
+
+def _txt(s: str) -> str:
+    return re.sub(r"\s+", " ", _html.unescape(s or "")).strip()
+
+
+# ── Jable（日本）───────────────────────────────────────────────────────
+def jable_video_id(url: str) -> str:
+    """`https://jable.tv/videos/mngs-080/` → `mngs-080`"""
+    m = re.search(r"/videos/([^/?#]+)", url or "")
+    return m.group(1) if m else ""
+
+
+def parse_jable_list(html: str) -> list[dict]:
+    """列表页 → 卡片。Jable 的列表卡片带 `video-img-box` 容器。"""
+    out: list[dict] = []
+    for box in re.split(r'class="[^"]*video-img-box', html)[1:]:
+        m = re.search(r'href="(https?://[^"]+/videos/[^"/]+/?)"', box)
+        if not m:
+            continue
+        url = m.group(1)
+        vid = jable_video_id(url)
+        if not vid:
+            continue
+        title = re.search(r'alt="([^"]{3,200})"', box) or re.search(r"title=\"([^\"]{3,200})\"", box)
+        img = re.search(r'(?:data-src|data-original|src)="(https?://[^"]+\.(?:jpg|webp))"', box)
+        dur = re.search(r">\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*<", box)
+        out.append({"cat": "日本", "src": "jable", "key": vid.upper(),
+                    "code": vid.upper(), "title": _txt(title.group(1)) if title else vid,
+                    "url": url, "cover": img.group(1) if img else "",
+                    "dur": dur.group(1) if dur else "", "size": ""})
+    return out
+
+
+def jable_own_streams(html: str) -> dict[str, str]:
+    """从详情页里挑出**本片**的流与截图目录。
+
+    本片编号来自 og:image（`.../videos_screenshots/63000/63611/320x180/1.jpg` →
+    `63611`），随后只认路径里带 `63000/63611/63611` 的那条 m3u8 与 `63611_preview.mp4`。
+    找不到编号时返回空 dict，让上层报错，而不是退化成「页面第一个」。
+    """
+    vid = ""
+    m = re.search(r"videos_screenshots/\d+/(\d+)/", html or "")
+    if m:
+        vid = m.group(1)
+    if not vid:
+        return {}
+    m3u8s = list(dict.fromkeys(re.findall(r"(https?://[^\"'\s]+?\.m3u8[^\"'\s]*)", html)))
+    own = [u for u in m3u8s if f"/{vid}/{vid}." in u]
+    previews = list(dict.fromkeys(re.findall(r"(https?://[^\"'\s]+?_preview\.mp4)", html)))
+    own_pv = [u for u in previews if f"/{vid}_preview.mp4" in u]
+    shots = (f"https://assets-cdn.jable.tv/contents/videos_screenshots/"
+             f"{vid[:-5] if len(vid) > 5 else ''}000/{vid}/320x180/1.jpg")
+    # 截图目录以页面里出现的真实前缀为准（不同站点分片规则不一样）
+    sm = re.search(r"(https?://[^\"'\s]*videos_screenshots/\d+/\d+/)(?:320x180|preview\.jpg)", html)
+    return {"id": vid, "m3u8": own[0] if own else "",
+            "preview": own_pv[0] if own_pv else "",
+            "shot_dir": sm.group(1) if sm else "",
+            "shot_probe": shots}
+
+
+# ── PornTrex（欧美）───────────────────────────────────────────────────
+def parse_porntrex_list(html: str) -> list[dict]:
+    out: list[dict] = []
+    for b in re.split(r'class="[^"]*video-item', html)[1:]:
+        m = re.search(r'href="(https?://www\.porntrex\.com/video/(\d+)/[^"]+)"', b)
+        if not m:
+            continue
+        t = re.search(r'alt="([^"]{3,200})"', b)
+        c = re.search(r'data-src="(//[^"]+?\.jpg[^"]*)"', b)
+        dur = re.search(r'class="duration"[^>]*>\s*([\d:]{3,8})', b)
+        out.append({"cat": "欧美", "src": "porntrex", "key": "ptx#" + m.group(2),
+                    "title": _txt(t.group(1)) if t else m.group(2),
+                    "url": m.group(1), "cover": ("https:" + c.group(1)) if c else "",
+                    "dur": dur.group(1) if dur else "", "size": ""})
+    return out
+
+
+def porntrex_own_streams(html: str, url: str) -> dict[str, str]:
+    """只认带本片 id 的 get_file 直链（页面里也有推荐位的 mp4）。"""
+    vid = ""
+    m = re.search(r"/video/(\d+)/", url or "")
+    if m:
+        vid = m.group(1)
+    mp4s = list(dict.fromkeys(re.findall(r"(https?://[^\"'\s]+?\.mp4[^\"'\s]*)", html)))
+    own = [u for u in mp4s if vid and (f"/{vid}/" in u or f"_{vid}.mp4" in u)]
+    poster = re.search(r'og:image"\s+content="([^"]+)"', html or "")
+    return {"id": vid, "mp4": (own or mp4s or [""])[0],
+            "poster": poster.group(1) if poster else ""}
+
+
+# ── Hentaicity（动漫）─────────────────────────────────────────────────
+def parse_hentaicity_list(html: str) -> list[dict]:
+    """卡片：`/click/<n>-<n>/video/<slug>.html` + `.../videos/<a>/<id>/main.jpg`。"""
+    pat = re.compile(r'href="(?:https://www\.hentaicity\.com)?/click/\d+-\d+/video/'
+                     r'([A-Za-z0-9\-]+\.html)"')
+    out: list[dict] = []
+    for chunk in re.split(r'<div class="item"', html or "")[1:]:
+        m = pat.search(chunk)
+        cov = re.search(r"(https://cdn1\.images\.hentaicity\.com/videos/\d+/\d+/main\.jpg)", chunk)
+        if not m or not cov:
+            continue
+        slug = m.group(1)
+        alt = re.search(r'alt="([^"]{3,200})"', chunk)
+        base = cov.group(1).rsplit("/", 1)[0]
+        out.append({"cat": "动漫", "src": "hentaicity",
+                    "key": "hc#" + slug.rsplit("-", 1)[-1].replace(".html", ""),
+                    "title": _txt(alt.group(1)) if alt else slug.replace("-", " ")[:-5],
+                    "url": f"{HENTAICITY}/video/{slug}",
+                    "cover": base + "/1080p.jpg", "gbase": base,
+                    "dur": "", "size": ""})
+    return out
+
+
+def hentaicity_own_streams(html: str) -> dict[str, str]:
+    """动漫站点：封面 1920×1080、成片 720p.mp4（m3u8 分片有防盗链，只作兜底）。"""
+    poster = re.search(r'og:image"\s+content="([^"]+)"', html or "")
+    mp4 = re.search(r'(https?://[^"\'\s]+?/flv/\d+/\d+/)mobile\.mp4', html or "")
+    master = re.search(r"(https?://[^\"'\s]+?master\.m3u8)", html or "")
+    return {"poster": poster.group(1) if poster else "",
+            "mp4_base": mp4.group(1) if mp4 else "",
+            "m3u8": master.group(1) if master else ""}
+
+
+def pick_hls_variant(master_text: str, base_url: str) -> str:
+    """master m3u8 → 分辨率最高的那档（`RESOLUTION=1280x720`）。"""
+    lines = (master_text or "").splitlines()
+    best: tuple[int, str] = (0, "")
+    for i, line in enumerate(lines):
+        m = re.search(r"RESOLUTION=(\d+)x(\d+)", line)
+        if not m:
+            continue
+        nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        if not nxt or nxt.startswith("#"):
+            continue
+        url = nxt if nxt.startswith("http") else base_url.rsplit("/", 1)[0] + "/" + nxt
+        area = int(m.group(1)) * int(m.group(2))
+        if area > best[0]:
+            best = (area, url)
+    return best[1] or base_url
+
+
+# ── 糖心（国产）───────────────────────────────────────────────────────
+def parse_tangxin_list(html: str) -> list[dict]:
+    out: list[dict] = []
+    for chunk in (html or "").split('href="/v/')[1:]:
+        m = re.match(r"([0-9a-f]{4,32})", chunk)
+        if not m:
+            continue
+        vid = m.group(1)
+        alt = re.search(r'alt="([^"]{4,200})"', chunk)
+        cov = re.search(r"(https://[a-z0-9.\-]+/videos/[0-9a-f]+/cover\.jpg)", chunk)
+        out.append({"cat": "国产", "src": "tangxin", "key": "tx#" + vid,
+                    "title": _txt(alt.group(1)) if alt else "tx#" + vid,
+                    "url": f"{TANGXIN}/v/{vid}", "cover": cov.group(1) if cov else "",
+                    "dur": "", "size": ""})
+    return out
+
+
+def tangxin_stream(html: str, vid: str) -> dict[str, str]:
+    """详情页里的 m3u8（AES-128 加密，播放器用标准 #EXT-X-KEY）。"""
+    m = re.search(r"(https?://[^\"'\s]+\.m3u8[^\"'\s]*)", html or "")
+    poster = re.search(r'og:image"\s+content="([^"]+)"', html or "")
+    return {"m3u8": m.group(1) if m else "",
+            "poster": poster.group(1) if poster else "",
+            "fallback": f"https://t.5gcdn.xyz/videos/{vid}/index.m3u8" if vid else ""}
+
+
+# ── 短剧（外部 JSON 清单）─────────────────────────────────────────────
+def parse_drama_json(data: str | bytes) -> list[dict]:
+    """短剧站没有可直取的列表 API（页面里连 m3u8 都不给），所以这一类只认外部清单：
+
+        [{"id": "abc123", "title": "标题", "cover": "https://.../c.jpg"}, ...]
+
+    清单从哪来随你（手工整理 / 别的脚本抓），这里只负责变成候选条目。
+    没有可播流 → 这一类只有封面，不会有抽帧剧照。
+    """
+    import json as _json
+    try:
+        rows = _json.loads(data)
+    except (ValueError, TypeError):
+        return []
+    if isinstance(rows, dict):
+        rows = rows.get("items") or rows.get("list") or []
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict):
+            continue
+        vid = str(r.get("id") or r.get("vid") or "").strip()
+        if not vid:
+            continue
+        out.append({"cat": "短剧", "src": "drama", "key": "drama#" + vid,
+                    "title": _txt(r.get("title") or vid),
+                    "url": r.get("url") or "", "cover": r.get("cover") or "",
+                    "dur": r.get("dur") or "", "size": r.get("size") or ""})
+    return out
+
+
+def load_drama_list(path: str) -> list[dict]:
+    import os
+    if not path or not os.path.exists(path):
+        return []
+    with open(path, "rb") as f:
+        return parse_drama_json(f.read())
+
+
+# ── 剧集合并 ──────────────────────────────────────────────────────────
+_EP_TAIL = re.compile(r"^(.*?)\s*(\d{1,3})$")
+_TRAIL_PAREN = re.compile(r"\s*[（(\[][^）)\]]{0,60}[）)\]]\s*$")
+_TRAIL_WORD = re.compile(r"\s*\b(?:ep|eps|episode|part|vol)\.?\s*\d{0,3}\s*$", re.I)
+
+
+def series_base(title: str) -> tuple[str, int]:
+    """`Weak Teacher 12 (ecchi anime)` → (`Weak Teacher`, 12)
+
+    尾部括号注释和 `ep`/`part` 尾巴必须先剥：`12 (ecchi anime)` 匹配不上「结尾是数字」，
+    整部剧就会被拆成 7 张散卡（真踩过）。
+    """
+    t = (title or "").strip()
+    for _ in range(3):
+        t2 = _TRAIL_WORD.sub("", _TRAIL_PAREN.sub("", t).strip()).strip()
+        if t2 == t:
+            break
+        t = t2
+    head = re.split(r"\s*[-–—]\s*", t, maxsplit=1)[0] if t else ""
+    m = _EP_TAIL.match((head or t).strip())
+    if m:
+        return m.group(1).strip(" -–—") or t, int(m.group(2))
+    return (head or t).strip(" -–—") or t, 0
+
+
+def group_series(items: list[dict]) -> list[dict]:
+    """把同一部剧集的各集并成一张卡；单个的保持原样（只是多了 `eps`）。"""
+    groups: dict[str, dict] = {}
+    singles: list[dict] = []
+    for x in items:
+        base, no = series_base(x.get("title") or "")
+        slug = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-") or x["key"]
+        if not no:
+            singles.append(x)
+            continue
+        g = groups.setdefault(slug, {"base": base, "eps": []})
+        g["eps"].append((no, x))
+    out = []
+    for slug, g in groups.items():
+        eps = sorted(g["eps"], key=lambda p: p[0])
+        last = eps[-1][1]
+        item = {k: v for k, v in last.items() if k != "eps"}
+        item.update({"key": "hcs#" + slug[:40], "title": g["base"],
+                     "eps": [{"key": e[1]["key"], "title": e[1].get("title", ""),
+                              "url": e[1].get("url", ""), "no": e[0],
+                              "shots": e[1].get("shots") or []} for e in eps]})
+        out.append(item)
+    out += singles
+    return out
+
+
+# ── 抓取（只负责取 HTML）──────────────────────────────────────────────
+def fetch_lists(scraper, urls, *, referer: str = "", lang: str = "en-US,en;q=0.9") -> list[str]:
+    """按 URL 列表取页面；个别站点失败不整体失败（返回已拿到的）。"""
+    pages = []
+    for u in urls:
+        try:
+            r = scraper.get(u, retries=2, headers={"Referer": referer or u,
+                                                   "Accept-Language": lang})
+            if getattr(r, "status_code", 0) == 200:
+                pages.append(r.text)
+        except Exception:
+            continue
+    return pages
+
+
+def collect(scraper, cfg: dict | None = None) -> dict[str, list[dict]]:
+    """抓五类榜单，返回 {类别: [条目]}；动漫已按剧集合并。"""
+    cfg = cfg or {}
+    live = (cfg.get("catalogs") or {})
+    out: dict[str, list[dict]] = {c: [] for c in CATS}
+
+    if live.get("jable", True):
+        seen, rows = set(), []
+        for h in fetch_lists(scraper, JABLE_LISTS, referer=JABLE + "/"):
+            for x in parse_jable_list(h):
+                if x["key"] in seen:
+                    continue
+                seen.add(x["key"])
+                rows.append(x)
+        out["日本"] = rows
+
+    if live.get("porntrex", True):
+        seen, rows = set(), []
+        for h in fetch_lists(scraper, PORNTREX_LISTS, referer=PORNTREX + "/"):
+            for x in parse_porntrex_list(h):
+                if x["key"] in seen:
+                    continue
+                seen.add(x["key"])
+                rows.append(x)
+        out["欧美"] = rows
+
+    if live.get("hentaicity", True):
+        seen, rows = set(), []
+        for h in fetch_lists(scraper, HENTAICITY_LISTS, referer=HENTAICITY + "/"):
+            for x in parse_hentaicity_list(h):
+                if x["key"] in seen:
+                    continue
+                seen.add(x["key"])
+                rows.append(x)
+        out["动漫"] = group_series(rows)
+
+    if cfg.get("drama_list"):
+        out["短剧"] = load_drama_list(cfg["drama_list"])
+
+    if live.get("tangxin", True):
+        seen, rows = set(), []
+        for h in fetch_lists(scraper, TANGXIN_LISTS, referer=TANGXIN + "/",
+                             lang="zh-CN,zh;q=0.9"):
+            for x in parse_tangxin_list(h):
+                if x["key"] in seen:
+                    continue
+                seen.add(x["key"])
+                rows.append(x)
+        out["国产"] = rows
+
+    return out
