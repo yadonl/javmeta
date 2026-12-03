@@ -24,7 +24,7 @@ CATS = ("日本", "欧美", "国产", "动漫", "短剧")
 # 站点默认地址（都写在这里，方便哪天换镜像只改一处）
 JABLE = "https://jable.tv"
 JABLE_LISTS = (f"{JABLE}/hot/", f"{JABLE}/hot/?t=today",
-               f"{JABLE}/latest-updates/")
+               f"{JABLE}/latest-updates/", f"{JABLE}/categories/chinese-subtitle/")
 PORNTREX = "https://www.porntrex.com"
 PORNTREX_LISTS = tuple(f"{PORNTREX}/latest-updates/" if p == 1
                        else f"{PORNTREX}/latest-updates/{p}/" for p in range(1, 5))
@@ -193,6 +193,140 @@ def pick_hls_variant(master_text: str, base_url: str) -> str:
     return best[1] or base_url
 
 
+# ── JavBus（日本，番号型来源）────────────────────────────────────────
+# 它和 jable 不一样：卡片自带番号，下载不走本站，而是拿番号去 MissAV/Jable 搜（`code_only`）。
+# 封面 /pics/thumb/*.jpg 必须带 Referer: https://www.javbus.com/，否则 403（实测）。
+JAVBUS = "https://www.javbus.com"
+JAVBUS_LISTS = tuple(f"{JAVBUS}/page/{p}" for p in range(1, 4))
+
+_JAVBUS_CARD = re.compile(
+    r'<a class="movie-box" href="https://www\.javbus\.com/([A-Z0-9\-]{4,20})">(.*?)</a>', re.S)
+_JAVBUS_CODE = re.compile(r"^[A-Z0-9]{2,6}-\d{2,5}$")
+
+
+def parse_javbus_list(html: str) -> list[dict]:
+    out: list[dict] = []
+    for m in _JAVBUS_CARD.finditer(html or ""):
+        code, body = m.group(1), m.group(2)
+        if not _JAVBUS_CODE.match(code):
+            continue
+        t = re.search(r'<img src="(/pics/thumb/[^"]+)"\s+title="([^"]*)"', body)
+        d2 = re.findall(r"<date>([^<]+)</date>", body)
+        out.append({"cat": "日本", "src": "javbus", "key": code, "code": code,
+                    "code_only": True,          # 下载靠番号去搜，不用本站链接
+                    "title": _txt(t.group(2)) if t else code,
+                    "url": f"{JAVBUS}/{code}",
+                    "cover": (JAVBUS + t.group(1)) if t else "",
+                    "date": d2[1] if len(d2) > 1 else "",
+                    "dur": "", "size": ""})
+    return out
+
+
+# ── 18jav（日本，无码/流出）──────────────────────────────────────────
+J18 = "https://18jav.tv"
+J18_LISTS = (f"{J18}/latest-updates",)
+
+
+def parse_18jav_list(html: str) -> list[dict]:
+    out: list[dict] = []
+    for b in (html or "").split('class="video-img-box')[1:]:
+        u = re.search(r'<a href="(https://18jav\.tv/videos/[A-Za-z0-9\-]+)"', b)
+        if not u:
+            continue
+        slug = u.group(1).rstrip("/").rsplit("/", 1)[-1]
+        cov = re.search(r'data-src="(https://cdn\.18jav\.tv/storage/[^"]+)"', b)
+        t = (re.search(r'<a[^>]+class="[^"]*title[^"]*"[^>]*>([^<]{3,200})</a>', b)
+             or re.search(r"<h6[^>]*>\s*<a[^>]*>([^<]{3,200})</a>", b))
+        dur = re.search(r'class="[^"]*duration[^"]*"[^>]*>\s*([\d:]{3,8})', b)
+        out.append({"cat": "日本", "src": "18jav", "key": "18#" + slug, "code": slug,
+                    "title": _txt(t.group(1)) if t else slug,
+                    "url": u.group(1), "cover": cov.group(1) if cov else "",
+                    "dur": dur.group(1) if dur else "", "size": ""})
+    return out
+
+
+def jav18_stream(html: str) -> dict[str, str]:
+    m = re.search(r"(https?://[^\"'\s]+\.m3u8[^\"'\s]*)", html or "")
+    poster = re.search(r'og:image"\s+content="([^"]+)"', html or "")
+    return {"m3u8": m.group(1) if m else "",
+            "poster": poster.group(1) if poster else ""}
+
+
+# ── XVideos（欧美，月最佳榜）────────────────────────────────────────
+# 一页 27 张卡；/best 会自动 302 到当月榜单。master m3u8 的档位顺序是
+# 480p→1080p→360p，不能取「最后一条」，必须按 RESOLUTION 挑（见 pick_hls_variant）。
+XVIDEOS = "https://www.xvideos.com"
+XVIDEOS_LISTS = (f"{XVIDEOS}/best", f"{XVIDEOS}/best/2")
+
+
+def parse_xvideos_list(html: str) -> list[dict]:
+    out: list[dict] = []
+    for b in (html or "").split('class="thumb-block')[1:]:
+        vid = re.search(r'"id":"([a-z0-9]+)"', b)
+        href = re.search(r'class="thumb-link" href="(/video\.[^"]+)"', b)
+        if not vid or not href:
+            continue
+        t = re.search(r'class="title" title="([^"]+)"', b)
+        c = re.search(r'data-src="(https?://[^"]+?\.jpg[^"]*)"', b)
+        dur = re.search(r'class="duration">\s*([\d:]+)\s*<', b)
+        views = re.search(r'class="views-count"[^>]*>([^<]+)<', b)
+        out.append({"cat": "欧美", "src": "xvideos", "key": "xv#" + vid.group(1),
+                    "title": _txt(t.group(1)) if t else vid.group(1),
+                    "url": XVIDEOS + href.group(1),
+                    "cover": c.group(1) if c else "",
+                    "dur": dur.group(1) if dur else "",
+                    "views": _txt(views.group(1)) if views else "", "size": ""})
+    return out
+
+
+def xvideos_stream(html: str) -> dict[str, str]:
+    """详情页 → HLS master；兜底 setVideoUrlHigh 的直链。"""
+    m = re.search(r"setVideoHLS\('([^']+)'\)", html or "")
+    poster = re.search(r'og:image"\s+content="([^"]+)"', html or "")
+    high = re.search(r"setVideoUrlHigh\('([^']+)'\)", html or "")
+    cov = poster.group(1) if poster else ""
+    if cov.startswith("//"):
+        cov = "https:" + cov
+    return {"m3u8": m.group(1) if m else "", "mp4": high.group(1) if high else "",
+            "poster": cov}
+
+
+# ── HQPorner（欧美，历史最高榜）──────────────────────────────────────
+# 剧照不用抓：封面 `<hash>_main.jpg` 旁边就是 `<hash>_1..8.jpg`（都 206 可取）。
+# 详情页不带 Referer: https://hqporner.com/top 会直接 404（实测）。
+HQPORNER = "https://hqporner.com"
+HQPORNER_LISTS = (f"{HQPORNER}/top",)
+
+
+def parse_hqporner_list(html: str) -> list[dict]:
+    """按 `<section class="box feature">` 切卡：按 href 切会把封面和标题切到两张卡里。"""
+    out: list[dict] = []
+    for b in (html or "").split('<section class="box feature">')[1:]:
+        m = re.search(r'href="/hdporn/(\d+)-([^"]+?)\.html"', b)
+        if not m:
+            continue
+        hid = m.group(1)
+        t = re.search(r'click-trigger">\s*([^<]+?)\s*</a>', b)
+        c = (re.search(r'defaultImage\("(//[^"]+?_main\.jpg)"', b)
+             or re.search(r'<img[^>]+src="(//[^"]+?\.jpg)"', b))
+        dur = re.search(r'(\d{1,3})m\s*(\d{0,2})s', b)
+        out.append({"cat": "欧美", "src": "hqporner", "key": "hq#" + hid,
+                    "title": _txt(t.group(1)) if t else hid,
+                    "url": f"{HQPORNER}/hdporn/{hid}-{m.group(2)}.html",
+                    "cover": ("https:" + c.group(1)) if c else "",
+                    "dur": ("%sm%ss" % (dur.group(1), dur.group(2))) if dur else "",
+                    "size": ""})
+    return out
+
+
+def hqporner_stream(html: str) -> dict[str, str]:
+    """详情页 → mydaddy iframe 的 /pubs/<hash>/<q>.mp4，取最大档。"""
+    iframe = re.search(r'<iframe[^>]+src="(//mydaddy\.cc/video/[^"]+)"', html or "")
+    poster = re.search(r'og:image"\s+content="([^"]+)"', html or "")
+    return {"pub": ("https:" + iframe.group(1)) if iframe else "",
+            "poster": poster.group(1) if poster else ""}
+
+
 # ── 糖心（国产）───────────────────────────────────────────────────────
 def parse_tangxin_list(html: str) -> list[dict]:
     out: list[dict] = []
@@ -337,12 +471,38 @@ def collect(scraper, cfg: dict | None = None) -> dict[str, list[dict]]:
                     continue
                 seen.add(x["key"])
                 rows.append(x)
+        for h in fetch_lists(scraper, JAVBUS_LISTS, referer=JAVBUS + "/",
+                             lang="zh-CN,zh;q=0.9"):
+            for x in parse_javbus_list(h):
+                if x["key"] in seen:            # javbus 的 key 就是番号，会撞 jable
+                    continue
+                seen.add(x["key"])
+                rows.append(x)
+        for h in fetch_lists(scraper, J18_LISTS, referer=J18 + "/",
+                             lang="zh-CN,zh;q=0.9"):
+            for x in parse_18jav_list(h):
+                if x["key"] in seen:
+                    continue
+                seen.add(x["key"])
+                rows.append(x)
         out["日本"] = rows
 
     if live.get("porntrex", True):
         seen, rows = set(), []
         for h in fetch_lists(scraper, PORNTREX_LISTS, referer=PORNTREX + "/"):
             for x in parse_porntrex_list(h):
+                if x["key"] in seen:
+                    continue
+                seen.add(x["key"])
+                rows.append(x)
+        for h in fetch_lists(scraper, XVIDEOS_LISTS, referer=XVIDEOS + "/"):
+            for x in parse_xvideos_list(h):
+                if x["key"] in seen:
+                    continue
+                seen.add(x["key"])
+                rows.append(x)
+        for h in fetch_lists(scraper, HQPORNER_LISTS, referer=HQPORNER + "/top"):
+            for x in parse_hqporner_list(h):
                 if x["key"] in seen:
                     continue
                 seen.add(x["key"])

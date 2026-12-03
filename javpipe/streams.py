@@ -40,7 +40,7 @@ def _probe_mp4(scraper, url: str, referer: str = "") -> bool:
 
 def plan(scraper, item: dict) -> dict:
     """→ {"kind": "mp4"|"hls", "url", "referer", "title", "poster"}（不下载，只定位）"""
-    src = (item.get("src") or "").lower()
+    src = (item.get("src") or item.get("site") or "").lower()   # 网页回传的字段叫 site
     url = item.get("url") or ""
     title = item.get("title") or item.get("key") or ""
 
@@ -86,6 +86,51 @@ def plan(scraper, item: dict) -> dict:
             raise RuntimeError("糖心没找到 m3u8：%s" % url)
         return {"kind": "hls", "url": stream, "referer": url,
                 "title": title, "poster": abs_url(st.get("poster", ""))}
+
+    if src == "xvideos":
+        h = _page(scraper, url)
+        st = catalogs.xvideos_stream(h)
+        if st.get("m3u8"):
+            master = st["m3u8"]
+            try:
+                best = master_variant(_page(scraper, master, url), master)
+            except Exception:
+                best = ""
+            # master 档位顺序是 480p→1080p→360p，取「最后一条」会拿到 360p；
+            # 必须按 RESOLUTION 挑最高档（2026-12-03 实测：1080p 首片 3.4MB）
+            return {"kind": "hls", "url": best or master, "referer": url,
+                    "title": title, "poster": st.get("poster", "")}
+        if st.get("mp4") and _probe_mp4(scraper, st["mp4"], url):
+            return {"kind": "mp4", "url": st["mp4"], "referer": url,
+                    "title": title, "poster": st.get("poster", "")}
+        raise RuntimeError("xvideos 没找到可用流：%s" % url)
+
+    if src == "hqporner":
+        h = _page(scraper, url, catalogs.HQPORNER + "/top")   # 不带 Referer 直接 404
+        st = catalogs.hqporner_stream(h)
+        if not st.get("pub"):
+            raise RuntimeError("hqporner 没找到 mydaddy iframe：%s" % url)
+        page2 = _page(scraper, st["pub"], st["pub"])
+        cand = re.findall(r'(https?://[^"\'\s]+/pubs/[^"\'\s]+?/(\d+)\.mp4)', page2)
+        if not cand:
+            cand = [("https:" + u, q) for u, q in
+                    re.findall(r'(//[^"\'\s]+/pubs/[^"\'\s]+?/(\d+)\.mp4)', page2)]
+        if not cand:
+            raise RuntimeError("hqporner 没找到 /pubs mp4：%s" % st["pub"])
+        u, _q = max(cand, key=lambda t: int(t[1]))        # 360/720/1080 取最高档
+        return {"kind": "mp4", "url": u, "referer": st["pub"],
+                "title": title, "poster": st.get("poster", "")}
+
+    if src.startswith("18jav"):
+        h = _page(scraper, url, catalogs.J18 + "/", lang="zh-CN,zh;q=0.9")
+        st = catalogs.jav18_stream(h)
+        if st.get("m3u8"):
+            return {"kind": "hls", "url": st["m3u8"], "referer": "https://18jav.tv/",
+                    "title": title, "poster": st.get("poster", "")}
+        raise RuntimeError("18jav 没找到 m3u8：%s" % url)
+
+    if src == "javbus":
+        raise RuntimeError("javbus 是番号型来源，请按番号下载（worker 会走 fetch_one）")
 
     raise RuntimeError("这类来源还不支持下载：%s" % (src or "?"))
 

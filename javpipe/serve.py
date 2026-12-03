@@ -66,6 +66,20 @@ class Handler(SimpleHTTPRequestHandler):
             return self._api_state()
         if path in ("/", "/index.html") and not (self.site / "index.html").exists():
             return self._json({"error": "no page"}, 404)
+        # 旧入口 + 手打错的路径统一 302 到首页，别让人吃到 http.server 的
+        # 「Error code: 404 / Message: File not found.」（2026-12-03 真实踩到）
+        if path in ("/rank", "/rank.htm", "/weekly", "/weekly.html",
+                    "/picker", "/picker.html"):
+            self.send_response(302)
+            self.send_header("Location", "/index.html")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         return super().do_GET()
 
     def do_POST(self):

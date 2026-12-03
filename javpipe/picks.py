@@ -90,23 +90,61 @@ def _is_lib(x: dict, lib: dict[str, set[str]]) -> bool:
     return False
 
 
+# 热度权重：只有「榜单源」的位次才等于热度。
+# porntrex 是 latest-updates（时间序、候选几百条），不压权重时位次归一后的热度会铺满
+# 整个区间，把真正的榜单源整个挤掉（2026-12-03 实测：40 / 6 / 4 部）。
+SRC_WEIGHT = {"porntrex": 0.6, "javbus": 0.8}
+# 每个源保底进几部：热门优先也不能让某一家被饿死。
+FLOOR_PER_SRC = 3
+
+
+def _heat(rows: list[dict]) -> None:
+    """源内位次 → 0-100 热度（× 源权重），就地写入 x["heat"]。"""
+    cnt: dict[str, int] = {}
+    for x in rows:
+        cnt[x["src"]] = cnt.get(x["src"], 0) + 1
+    idx: dict[str, int] = {}
+    for x in rows:
+        s = x["src"]
+        i = idx.get(s, 0)
+        idx[s] = i + 1
+        n = cnt[s]
+        x["heat"] = round(100.0 * SRC_WEIGHT.get(s, 1.0) * (1.0 - i / max(n - 1, 1)), 1)
+
+
 def pick(rows: list[dict], n: int, *, seen: dict, lib: dict, week: str,
          force: bool = False) -> list[dict]:
-    """按顺序挑 n 条：跳过历史已推、库内已有、空封面。"""
-    out = []
+    """挑 n 条：先过滤（空封面 / 库内已有 / 历史已推），再按热度挑，每源保底 FLOOR_PER_SRC。"""
+    ok = []
     for x in rows:
-        if len(out) >= n:
-            break
-        key = x["key"]
         if not x.get("cover") and not x.get("shots"):
             continue
         if _is_lib(x, lib):
             continue
-        rec = seen.get(key) or {}
+        rec = seen.get(x["key"]) or {}
         if rec and (not force or rec.get("week") != week):
             continue
-        if force and rec.get("week") == week:      # 本周内重选：允许覆盖自己
-            pass
+        ok.append(x)
+    _heat(ok)
+
+    chosen: list[dict] = []
+    taken: dict[str, int] = {}
+    for x in ok:                                   # 1) 每源保底
+        if len(chosen) >= n:
+            break
+        s = x["src"]
+        if taken.get(s, 0) < FLOOR_PER_SRC:
+            taken[s] = taken.get(s, 0) + 1
+            chosen.append(x)
+    picked = {id(x) for x in chosen}
+    for x in sorted((r for r in ok if id(r) not in picked),
+                    key=lambda r: (-r.get("heat", 0), r["key"])):   # 2) 按热度补满
+        if len(chosen) >= n:
+            break
+        chosen.append(x)
+
+    out = []
+    for x in chosen:
         y = dict(x)
         y["week"] = week
         out.append(y)
@@ -114,7 +152,7 @@ def pick(rows: list[dict], n: int, *, seen: dict, lib: dict, week: str,
 
 
 # ── 主流程 ────────────────────────────────────────────────────────────
-def build(cfg: dict, scraper, *, per_cat: int = 30, out: str | Path | None = None,
+def build(cfg: dict, scraper, *, per_cat: int = 50, out: str | Path | None = None,
           force: bool = False, log=print, dry_run: bool = False) -> dict:
     week = iso_week()
     pools = catalogs.collect(scraper, cfg)

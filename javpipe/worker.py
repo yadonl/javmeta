@@ -30,7 +30,8 @@ def run_once(cfg: dict, scraper, *, dry_run: bool = False, force: bool = False,
     log(f"=== 队列取到 {code} ===")
     row = queue.row_of(cfg, code)
     try:
-        if row.get("url"):                       # 榜单勾选：带详情页链接，走流下载
+        # javbus 卡片带详情页链接但本站不下片：按番号走 fetch_one（MissAV/Jable 搜）
+        if row.get("url") and (row.get("site") or "").lower() != "javbus":
             r = streamjob.download(cfg, scraper, row, log=log, dry_run=dry_run)
             if dry_run:
                 queue.set_status(cfg, code, "pending", "dry-run: " + r["status"])

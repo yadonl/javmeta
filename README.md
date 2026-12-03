@@ -215,12 +215,12 @@ web:
 
 ## 周更榜单：五类一页（挑片 → 勾选 → 入队）
 
-跟「网页自助下单」是两条路：那条要你手上有番号，这条是**逛**——五个类目各 30 部，
+跟「网页自助下单」是两条路：那条要你手上有番号，这条是**逛**——五个类目各 50 部，
 每周换一批，不用记番号，看着封面和剧照点。
 
 ```bash
-# 1) 抓五类榜单 → 每类选 30 部 → 抽原图剧照 → 出单页（慢，抽帧要几分钟）
-javpipe picks --per-cat 30 --shots
+# 1) 抓五类榜单 → 每类选 50 部 → 抽原图剧照 → 出单页（慢，抽帧要几分钟）
+javpipe picks --per-cat 50 --shots
 
 # 只重建页面 / 只补剧照
 javpipe page
@@ -239,6 +239,29 @@ javpipe worker --once
 
 去重三把锁：历史已推（`state/seen.json`）、库里已有（扫库目录名）、本周快照
 （`--force` 重选时忽略本周记录，不然会自己挡自己）。
+
+### 五类的片源（2026-12 实测）
+
+| 类别 | 片源 | 备注 |
+|---|---|---|
+| 日本 | Jable（热门/今日热门/最新/中文字幕 4 个列表）、**JavBus** `/page/N`、**18jav** 最新 | JavBus 卡片自带番号，下载走「按番号搜」，不用本站链接；封面 `/pics/thumb/` 不带 `Referer: https://www.javbus.com/` 会 403 |
+| 欧美 | PornTrex 最新、**XVideos `/best`（月最佳）**、**HQPorner `/top`（历史最高）** | 见下面两个坑 |
+| 国产 | 糖心、91porna | |
+| 动漫 | Sukebei / Hentaicity / HentaiHaven | 按剧集合并成合集 |
+| 短剧 | 本地短剧库 + 皇上国采集 | |
+
+**热门优先，但不是「谁的位次高谁全占」**：每个源内部按榜单位次归一成 0–100 的 `heat`，
+再加**每源保底 3 部**，其余按热度降序补满。`latest-updates` 这种时间序列表要压权重
+（`picks.SRC_WEIGHT`，目前 porntrex 0.6、javbus 0.8）——它候选几百条，不压权重时
+位次归一后的热度铺满整个区间，会把真正的榜单源整个挤掉（实测 40 / 6 / 4 部）。
+
+**两个真实踩到的坑**：
+
+- XVideos 的 master playlist 档位顺序是 `480p → 1080p → 360p`，取「最后一条」会拿到 360p；
+  必须按 `RESOLUTION` 挑最高档（`pick_hls_variant`）。
+- HQPorner 详情页**不带 `Referer: https://hqporner.com/top` 直接 404**；正片在
+  `mydaddy.cc` 的 iframe 里，`/pubs/<hash>/<360|720|1080>.mp4` 取最高档。剧照不用抓，
+  封面 `<hash>_main.jpg` 旁边就是 `<hash>_1..8.jpg`。
 
 ## 它是怎么工作的
 
@@ -279,6 +302,9 @@ javpipe worker --once
 | `frames.py` | 从成片流抽原生分辨率帧（ffprobe 探时长 → ffmpeg 逐点抽帧），高清封面 + N 张剧照 |
 | `picks.py` | 选题：去重、每类取 N、写快照、备剧照 |
 | `site.py` | 快照 → 单页 HTML（分类 chip / 详情弹层 / 剧照纵排 / 入队） |
+
+**xvideos / hqporner 两个新源的解析器和坑**都写在上面「五类的片源」一节里；
+`streams.plan()` 认 `src`，网页回传的字段叫 `site`，两者都吃。
 
 **每个详情解析器都按「本片编号」锁流**，不取页面里第一个 m3u8 / 第一张截图：
 Jable 和 PornTrex 的详情页底部全是推荐位，取第一个就会「封面是本片、剧照是隔壁的」。

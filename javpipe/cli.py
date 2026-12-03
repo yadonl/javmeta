@@ -232,7 +232,7 @@ def main(argv=None) -> int:
 
     # ── 周更榜单（五类一页）─────────────────────────────────────────
     p = sub.add_parser("picks", help="抓五类榜单 → 每类选 N 部 → 出单页")
-    p.add_argument("--per-cat", type=int, default=30, help="每类选多少部")
+    p.add_argument("--per-cat", type=int, default=50, help="每类选多少部")
     p.add_argument("--site", default="", help="页面产物目录")
     p.add_argument("--shots", action="store_true", help="顺手抽原图剧照（慢）")
     p.add_argument("--cats", action="append", help="只处理某几类（可重复）")

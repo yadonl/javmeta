@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "javpipe"
-version = "0.2.0"
+version = "0.3.0"
 description = "番号 → 下载 → 刮削 → 媒体库 的一条龙流水线（qBittorrent + MissAV/Jable + JavBus/NFO + Jellyfin）"
 readme = "README.md"
 requires-python = ">=3.10"
